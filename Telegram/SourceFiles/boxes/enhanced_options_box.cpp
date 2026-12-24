@@ -109,7 +109,7 @@ void NetDownloadBoostBox::prepare() {
 	_boostGroup = std::make_shared<Ui::RadiobuttonGroup>(
 			GetEnhancedInt("net_download_speed_boost"));
 
-	for (int i = 0; i <= 2; i++) {
+	for (int i = 0; i <= 3; i++) {
 		const auto button = Ui::CreateChild<Ui::Radiobutton>(
 				this,
 				_boostGroup,
@@ -128,8 +128,10 @@ QString NetDownloadBoostBox::BoostLabel(int boost) {
 		case 0:
 			return tr::lng_net_download_speed_boost_default(tr::now);
 		case 1:
-			return tr::lng_net_download_speed_boost_medium(tr::now);
+			return tr::lng_net_download_speed_boost_streaming(tr::now);
 		case 2:
+			return tr::lng_net_download_speed_boost_streaming_high(tr::now);
+		case 3:
 			return tr::lng_net_download_speed_boost_high(tr::now);
 		default:
 			return tr::lng_net_download_speed_boost_default(tr::now);

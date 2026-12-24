@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/streaming/media_streaming_file.h"
 #include "media/streaming/media_streaming_video_track.h"
 #include "media/media_common.h"
+#include "settings.h"
 
 namespace Media {
 namespace Streaming {
@@ -20,6 +21,7 @@ namespace {
 
 constexpr auto kBufferFor = 3 * crl::time(1000);
 constexpr auto kLoadInAdvanceForRemote = 32 * crl::time(1000);
+constexpr auto kBoostLoadInAdvanceForRemote = 60 * crl::time(1000);
 constexpr auto kLoadInAdvanceForLocal = 5 * crl::time(1000);
 constexpr auto kMsFrequency = 1000; // 1000 ms per second.
 
@@ -606,7 +608,11 @@ void Player::savePreviousReceivedTill(
 }
 
 crl::time Player::loadInAdvanceFor() const {
-	return _remoteLoader ? kLoadInAdvanceForRemote : kLoadInAdvanceForLocal;
+	return !_remoteLoader
+		? kLoadInAdvanceForLocal
+		: cNetDownloadBoostActive()
+		? kBoostLoadInAdvanceForRemote
+		: kLoadInAdvanceForRemote;
 }
 
 crl::time Player::computeTotalDuration() const {

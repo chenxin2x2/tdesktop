@@ -152,6 +152,9 @@ DeclareSetting(int, NetUploadRequestInterval);
 DeclareSetting(int, NetDownloadPartSize);
 DeclareSetting(int, NetDownloadRequestsLimit);
 DeclareSetting(int, NetDownloadPreloadParts);
+DeclareSetting(int, NetDownloadStartSessions);
+DeclareSetting(int, NetDownloadMaxSessions);
+DeclareSetting(bool, NetDownloadBoostActive);
 
 inline bool GetEnhancedBool(const QString& key) {
 	if (!gEnhancedOptions.contains(key)) {
@@ -193,7 +196,7 @@ inline void SetNetworkBoost(int boost) {
 }
 
 inline void SetDownloadSpeedBoost(int boost, bool applyRuntime = false) {
-	const auto clamped = (boost < 0) ? 0 : (boost > 2) ? 2 : boost;
+	const auto clamped = (boost < 0) ? 0 : (boost > 3) ? 3 : boost;
 	gEnhancedOptions.insert("net_download_speed_boost", clamped);
 
 	// Part size & streaming limits are frozen at startup so changing the
@@ -201,18 +204,34 @@ inline void SetDownloadSpeedBoost(int boost, bool applyRuntime = false) {
 	if (!applyRuntime) {
 		return;
 	}
-	if (clamped == 2) {
+	if (clamped == 3) {
 		cSetNetDownloadPartSize(1024 * 1024);
 		cSetNetDownloadRequestsLimit(16);
 		cSetNetDownloadPreloadParts(8);
+		cSetNetDownloadStartSessions(4);
+		cSetNetDownloadMaxSessions(12);
+		cSetNetDownloadBoostActive(true);
+	} else if (clamped == 2) {
+		cSetNetDownloadPartSize(512 * 1024);
+		cSetNetDownloadRequestsLimit(12);
+		cSetNetDownloadPreloadParts(12);
+		cSetNetDownloadStartSessions(4);
+		cSetNetDownloadMaxSessions(12);
+		cSetNetDownloadBoostActive(true);
 	} else if (clamped == 1) {
-		cSetNetDownloadPartSize(1024 * 1024);
+		cSetNetDownloadPartSize(512 * 1024);
 		cSetNetDownloadRequestsLimit(8);
-		cSetNetDownloadPreloadParts(4);
+		cSetNetDownloadPreloadParts(8);
+		cSetNetDownloadStartSessions(2);
+		cSetNetDownloadMaxSessions(8);
+		cSetNetDownloadBoostActive(true);
 	} else {
 		cSetNetDownloadPartSize(128 * 1024);
 		cSetNetDownloadRequestsLimit(8);
 		cSetNetDownloadPreloadParts(8);
+		cSetNetDownloadStartSessions(1);
+		cSetNetDownloadMaxSessions(8);
+		cSetNetDownloadBoostActive(false);
 	}
 }
 

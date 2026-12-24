@@ -21,8 +21,8 @@ namespace Storage {
 namespace {
 
 constexpr auto kKillSessionTimeout = 15 * crl::time(1000);
-constexpr auto kStartSessionsCount = 1;
-constexpr auto kMaxSessionsCount = 8;
+constexpr auto kBoostKillSessionTimeout = 60 * crl::time(1000);
+constexpr auto kMinSessionsCount = 1;
 constexpr auto kMaxTrackedSessionRemoves = 64;
 constexpr auto kRetryAddSessionTimeout = 8 * crl::time(1000);
 constexpr auto kRetryAddSessionSuccesses = 3;
@@ -32,15 +32,47 @@ constexpr auto kRemoveSessionAfterTimeouts = 4;
 constexpr auto kResetDownloadPrioritiesTimeout = crl::time(200);
 constexpr auto kBadRequestDurationThreshold = 8 * crl::time(1000);
 
+[[nodiscard]] crl::time KillSessionTimeout() {
+	return cNetDownloadBoostActive()
+		? kBoostKillSessionTimeout
+		: kKillSessionTimeout;
+}
+
+[[nodiscard]] int StartSessionsCount() {
+	return std::clamp(
+		cNetDownloadStartSessions(),
+		kMinSessionsCount,
+		MTP::kMaxMediaDcCount);
+}
+
+[[nodiscard]] int MaxSessionsCount() {
+	return std::clamp(
+		cNetDownloadMaxSessions(),
+		StartSessionsCount(),
+		MTP::kMaxMediaDcCount);
+}
+
 // Keep default 128KB session windows identical to upstream (512KB -> 2MB),
-// while capping 1MB-part windows (2MB -> 4MB per session, max 32MB total)
-// so large file downloads stay fast without unbounded RAM growth.
+// scale 512KB windows (1.5MB -> 3MB) for smooth high-RTT streaming,
+// and cap 1MB-part windows (2MB -> 4MB) without unbounded RAM growth.
 [[nodiscard]] int StartWaitedInSession() {
-	return std::max(4 * kDefaultDownloadPartSize, 2 * DownloadPartSize());
+	const auto partSize = DownloadPartSize();
+	if (partSize == kDefaultDownloadPartSize) {
+		return 4 * kDefaultDownloadPartSize;
+	} else if (partSize == 512 * 1024) {
+		return 3 * partSize;
+	}
+	return 2 * partSize;
 }
 
 [[nodiscard]] int MaxWaitedInSession() {
-	return std::max(16 * kDefaultDownloadPartSize, 4 * DownloadPartSize());
+	const auto partSize = DownloadPartSize();
+	if (partSize == kDefaultDownloadPartSize) {
+		return 16 * kDefaultDownloadPartSize;
+	} else if (partSize == 512 * 1024) {
+		return 6 * partSize;
+	}
+	return 4 * partSize;
 }
 
 // Each (session remove by timeouts) we wait for time:
@@ -128,7 +160,7 @@ DownloadManagerMtproto::DcSessionBalanceData::DcSessionBalanceData()
 }
 
 DownloadManagerMtproto::DcBalanceData::DcBalanceData()
-: sessions(kStartSessionsCount) {
+: sessions(StartSessionsCount()) {
 }
 
 DownloadManagerMtproto::DownloadManagerMtproto(not_null<ApiWrap*> api)
@@ -303,7 +335,7 @@ void DownloadManagerMtproto::requestSucceeded(
 	if (dc.timeouts > 0) {
 		--dc.timeouts;
 		return;
-	} else if (dc.sessions.size() == kMaxSessionsCount) {
+	} else if (int(dc.sessions.size()) >= MaxSessionsCount()) {
 		return;
 	}
 	const auto now = crl::now();
@@ -342,7 +374,7 @@ void DownloadManagerMtproto::sessionTimedOut(MTP::DcId dcId, int index) {
 	for (auto &session : dc.sessions) {
 		session.successes = 0;
 	}
-	if (dc.sessions.size() == kStartSessionsCount
+	if (int(dc.sessions.size()) <= kMinSessionsCount
 		|| ++dc.timeouts < kRemoveSessionAfterTimeouts) {
 		return;
 	}
@@ -352,7 +384,7 @@ void DownloadManagerMtproto::sessionTimedOut(MTP::DcId dcId, int index) {
 
 void DownloadManagerMtproto::removeSession(MTP::DcId dcId) {
 	auto &dc = _balanceData[dcId];
-	Assert(dc.sessions.size() > kStartSessionsCount);
+	Assert(int(dc.sessions.size()) > kMinSessionsCount);
 	const auto index = int(dc.sessions.size() - 1);
 	DEBUG_LOG(("Download (%1,%2) removing, now sessions: %3"
 		).arg(dcId
@@ -370,7 +402,7 @@ void DownloadManagerMtproto::removeSession(MTP::DcId dcId) {
 	auto &session = dc.sessions.back();
 
 	// Make sure we don't send anything to that session while redirecting.
-	const auto sentinel = MaxWaitedInSession() * kMaxSessionsCount;
+	const auto sentinel = MaxWaitedInSession() * MaxSessionsCount();
 	session.requested += sentinel;
 	queue.removeSession(index);
 	Assert(session.requested == sentinel);
@@ -386,14 +418,15 @@ void DownloadManagerMtproto::removeSession(MTP::DcId dcId) {
 }
 
 void DownloadManagerMtproto::killSessionsSchedule(MTP::DcId dcId, bool retry) {
+	const auto timeout = KillSessionTimeout();
 	if (!_killSessionsWhen.contains(dcId)) {
 		_killSessionsWhen.emplace(dcId, KillSessionsWhen{
-			.when = crl::now() + kKillSessionTimeout,
+			.when = crl::now() + timeout,
 			.retry = retry,
 		});
 	}
 	if (!_killSessionsTimer.isActive()) {
-		_killSessionsTimer.callOnce(kKillSessionTimeout + 5);
+		_killSessionsTimer.callOnce(timeout + 5);
 	}
 }
 
@@ -406,7 +439,8 @@ void DownloadManagerMtproto::killSessionsCancel(MTP::DcId dcId) {
 
 void DownloadManagerMtproto::killSessions() {
 	const auto now = crl::now();
-	auto left = kKillSessionTimeout;
+	const auto timeout = KillSessionTimeout();
+	auto left = timeout;
 	for (auto i = begin(_killSessionsWhen); i != end(_killSessionsWhen); ) {
 		auto &entry = i->second;
 		if (entry.when <= now) {
@@ -414,7 +448,7 @@ void DownloadManagerMtproto::killSessions() {
 				i = _killSessionsWhen.erase(i);
 				continue;
 			}
-			entry.when = now + kKillSessionTimeout;
+			entry.when = now + timeout;
 			entry.retry = true;
 		}
 		if (entry.when - now < left) {
@@ -445,7 +479,8 @@ bool DownloadManagerMtproto::killSessions(MTP::DcId dcId, bool retry) {
 	}
 	auto &instance = api().instance();
 	auto allRetired = true;
-	for (auto j = 0; j != kMaxSessionsCount; ++j) {
+	const auto maxSessions = MaxSessionsCount();
+	for (auto j = 0; j != maxSessions; ++j) {
 		if (!instance.killSessionIfIdle(MTP::downloadDcId(dcId, j))) {
 			allRetired = false;
 		}
@@ -518,7 +553,7 @@ void DownloadMtprotoTask::refreshFileReferenceFrom(
 }
 
 bool DownloadMtprotoTask::readyToLoadPart() const {
-	const auto maxParts = 2 * kMaxSessionsCount
+	const auto maxParts = 2 * MaxSessionsCount()
 		* (MaxWaitedInSession() / DownloadPartSize());
 	const auto parts = int(_sentRequests.size())
 		- (_cdnHashesRequestId ? 1 : 0)

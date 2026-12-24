@@ -140,6 +140,7 @@ namespace EnhancedSettings {
 		}
 		if (!readCustomFile()) {
 			WriteDefaultCustomFile();
+			SetDownloadSpeedBoost(1, true);
 		}
 	}
 
@@ -194,11 +195,16 @@ namespace EnhancedSettings {
 			}
 		});
 
+		auto hasDownloadBoost = false;
 		ReadOption(settings, "net_download_speed_boost", [&](auto v) {
 			if (v.isDouble()) {
 				SetDownloadSpeedBoost(v.toInt(), true);
+				hasDownloadBoost = true;
 			}
 		});
+		if (!hasDownloadBoost) {
+			SetDownloadSpeedBoost(1, true);
+		}
 
 		ReadOption(settings, "bitrate", [&](auto v) {
 			if (v.isDouble()) {
@@ -295,7 +301,7 @@ namespace EnhancedSettings {
 
 		auto settings = QJsonObject();
 		settings.insert(qsl("net_speed_boost"), 0);
-		settings.insert(qsl("net_download_speed_boost"), 0);
+		settings.insert(qsl("net_download_speed_boost"), 1);
 		settings.insert(qsl("show_messages_id"), false);
 		settings.insert(qsl("show_repeater_option"), false);
 		settings.insert(qsl("show_emoji_button_as_text"), false);

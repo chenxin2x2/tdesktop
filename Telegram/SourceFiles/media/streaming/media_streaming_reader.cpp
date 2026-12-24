@@ -27,6 +27,13 @@ constexpr auto kMaxOutsideFirstSliceGoodBytes = uint32(1024 * 1024);
 static_assert(kInSlice <= 10 * 1024 * 1024);
 static_assert(kMaxOnlyInHeader <= 10 * 1024 * 1024);
 constexpr auto kSlicesInMemory = 2;
+constexpr auto kBoostSlicesInMemory = 3;
+
+[[nodiscard]] int SlicesInMemory() {
+	return cNetDownloadBoostActive()
+		? kBoostSlicesInMemory
+		: kSlicesInMemory;
+}
 
 [[nodiscard]] int64 PartSize() {
 	return Loader::PartSize();
@@ -681,6 +688,38 @@ auto Reader::Slices::fill(uint32 offset, bytes::span buffer) -> FillResult {
 			handleReadFromCache(fromSlice + 1);
 		}
 	}
+	if (cNetDownloadBoostActive()
+		&& _headerMode != HeaderMode::Unknown
+		&& (fromSlice + 1 == tillSlice)
+		&& (fromSlice + 1 < _data.size())) {
+		const auto partSize = uint32(PartSize());
+		const auto firstTillPart = (firstTill + partSize - 1) / partSize;
+		const auto preloadTill = (firstTillPart + uint32(PreloadPartsAhead()))
+			* partSize;
+		const auto nextSlice = int(fromSlice + 1);
+		if (preloadTill > kInSlice && result.toCache.number != (nextSlice + 1)) {
+			if (cacheNotLoaded(nextSlice)) {
+				if (!(_data[nextSlice].flags & Flag::LoadingFromCache)) {
+					_data[nextSlice].flags |= Flag::LoadingFromCache;
+					result.sliceNumbersFromCache.add(nextSlice + 1);
+				}
+			} else {
+				const auto overflow = std::min(
+					preloadTill - kInSlice,
+					kInSlice);
+				const auto nextOffsets = _data[nextSlice].offsetsFromLoader(
+					0,
+					overflow);
+				for (const auto partOffset : nextOffsets.values()) {
+					const auto full = uint64(partOffset)
+						+ uint64(nextSlice) * kInSlice;
+					if (partOffset < kInSlice && full < uint64(_size)) {
+						result.offsetsFromLoader.add(uint32(full));
+					}
+				}
+			}
+		}
+	}
 	return result;
 }
 
@@ -758,7 +797,7 @@ Reader::SerializedSlice Reader::Slices::serializeAndUnloadUnused() {
 	using Flag = Slice::Flag;
 
 	if (_headerMode == HeaderMode::Unknown
-		|| _usedSlices.size() <= kSlicesInMemory) {
+		|| int(_usedSlices.size()) <= SlicesInMemory()) {
 		return {};
 	}
 	const auto purgeSlice = _usedSlices.front();

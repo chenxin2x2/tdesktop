@@ -1,6 +1,7 @@
 name: Windows.
 
 on:
+  workflow_dispatch:
   push:
     # Pushes to the canary or private-ci branches run their own workflows.
     branches-ignore:
@@ -205,7 +206,9 @@ jobs:
           PACKER_PRIVATE_HEADER: ${{ secrets.PACKER_PRIVATE_HEADER }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:PACKER_PRIVATE_HEADER)) {
-            throw 'Missing required secret: PACKER_PRIVATE_HEADER'
+            Write-Host 'PACKER_PRIVATE_HEADER not set; building Windows x64 Portable with autoupdate disabled.'
+            "HAS_PACKER_PRIVATE=false" >> $env:GITHUB_ENV
+            exit 0
           }
 
           $privateDirectory = Join-Path $env:TBUILD 'DesktopPrivate'
@@ -214,6 +217,7 @@ jobs:
             (Join-Path $privateDirectory 'packer_private.h'),
             $env:PACKER_PRIVATE_HEADER,
             [System.Text.UTF8Encoding]::new($false))
+          "HAS_PACKER_PRIVATE=true" >> $env:GITHUB_ENV
 
       - name: Telegram Desktop build.
         if: env.ONLY_CACHE == 'false'
@@ -231,6 +235,9 @@ jobs:
             exit /b 1
           )
 
+          set "DISABLE_AUTOUPDATE=ON"
+          if "%HAS_PACKER_PRIVATE%"=="true" set "DISABLE_AUTOUPDATE=OFF"
+
           cd %TBUILD%\%REPO_NAME%\Telegram
 
           call configure.bat ^
@@ -241,14 +248,14 @@ jobs:
           -D DESKTOP_APP_SPECIAL_TARGET=win64 ^
           -D CMAKE_CONFIGURATION_TYPES=Release ^
           -D CMAKE_COMPILE_WARNING_AS_ERROR=ON ^
-          -D DESKTOP_APP_DISABLE_AUTOUPDATE=OFF ^
+          -D DESKTOP_APP_DISABLE_AUTOUPDATE=%DISABLE_AUTOUPDATE% ^
           -D DESKTOP_APP_DISABLE_CRASH_REPORTS=OFF
           if errorlevel 1 exit /b 1
 
           cmake --build ..\out --config Release --parallel
 
       - name: Remove private packer header.
-        if: always() && steps.packer-private.outcome == 'success'
+        if: always() && env.HAS_PACKER_PRIVATE == 'true'
         shell: pwsh
         run: Remove-Item -LiteralPath (Join-Path $env:TBUILD 'DesktopPrivate/packer_private.h') -Force
 
@@ -257,8 +264,13 @@ jobs:
         run: |
           set "OUT=%TBUILD%\%REPO_NAME%\out\Release"
           mkdir symbols\modules\x64
-          for %%F in (64Gram.exe 64Gram.pdb Updater.exe Updater.pdb) do (
+          for %%F in (64Gram.exe 64Gram.pdb) do (
             copy /b "%OUT%\%%F" symbols\ || exit /b 1
+          )
+          if "%HAS_PACKER_PRIVATE%"=="true" (
+            for %%F in (Updater.exe Updater.pdb) do (
+              copy /b "%OUT%\%%F" symbols\ || exit /b 1
+            )
           )
           for %%F in (TelegramWidgetHelper.exe TelegramWidgetHelper.pdb) do (
             copy /b "%OUT%\modules\x64\%%F" symbols\modules\x64\ || exit /b 1
@@ -289,17 +301,6 @@ jobs:
           }
           "PACK_VERSION=$($Matches[1])" >> $env:GITHUB_ENV
 
-          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
-          if (-not $iscc) {
-            $iscc = @(
-              "$env:ProgramFiles\Inno Setup 7\ISCC.exe"
-              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-              "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-            ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          }
-          if (-not $iscc) { throw 'Inno Setup compiler was not found.' }
-          "ISCC=$iscc" >> $env:GITHUB_ENV
-
           $sevenZip = (Get-Command 7z.exe -ErrorAction SilentlyContinue).Source
           if (-not $sevenZip) {
             $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
@@ -307,25 +308,49 @@ jobs:
           if (-not (Test-Path -LiteralPath $sevenZip)) { throw '7-Zip was not found.' }
           "SEVEN_ZIP=$sevenZip" >> $env:GITHUB_ENV
 
-          python -m pip install --disable-pip-version-check git-archive-all==1.23.1
-          if ($LASTEXITCODE -ne 0) { throw 'Could not install git-archive-all.' }
+          if ($env:HAS_PACKER_PRIVATE -eq 'true') {
+            $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+            if (-not $iscc) {
+              $iscc = @(
+                "$env:ProgramFiles\Inno Setup 7\ISCC.exe"
+                "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+                "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+              ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            }
+            if (-not $iscc) { throw 'Inno Setup compiler was not found.' }
+            "ISCC=$iscc" >> $env:GITHUB_ENV
+
+            python -m pip install --disable-pip-version-check git-archive-all==1.23.1
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install git-archive-all.' }
+          }
 
       - name: Package release artifacts.
         if: env.ONLY_CACHE == 'false' && (env.UPLOAD_ARTIFACT == 'true' || github.ref == 'refs/heads/nightly')
+        shell: pwsh
         run: |
-          set "OUT=%TBUILD%\%REPO_NAME%\out\Release"
-          set "ARTIFACT_DIR=%GITHUB_WORKSPACE%\artifact"
-          mkdir "%ARTIFACT_DIR%" || exit /b 1
-          cd /d "%OUT%" || exit /b 1
-
-          "%ISCC%" /dMyAppVersion=%RELEASE_VERSION% /dMyAppVersionZero=%RELEASE_VERSION% /dMyAppVersionFull=%RELEASE_VERSION% "/dReleasePath=%OUT%" /dMyBuildTarget=win64 "/O%ARTIFACT_DIR%" "%TBUILD%\%REPO_NAME%\Telegram\build\setup.iss" || exit /b 1
-
-          "%SEVEN_ZIP%" a -tzip "%ARTIFACT_DIR%\64Gram_%RELEASE_VERSION%_x64.zip" 64Gram.exe Updater.exe "modules\x64\d3d\d3dcompiler_47.dll" "modules\x64\TelegramWidgetHelper.exe" -mx=7 -mm=Deflate64 || exit /b 1
-
-          Packer_zstd.exe -path 64Gram.exe -path Updater.exe -path "modules\x64\d3d\d3dcompiler_47.dll" -path "modules\x64\TelegramWidgetHelper.exe" -version %PACK_VERSION% || exit /b 1
-          move "tupdate%PACK_VERSION%" "%ARTIFACT_DIR%\" || exit /b 1
-
-          python -m git_archive_all -C "%TBUILD%\%REPO_NAME%" "%ARTIFACT_DIR%\64Gram-%RELEASE_VERSION%-full.tar.gz" || exit /b 1
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:TBUILD "$($env:REPO_NAME)\out\Release"
+          $artifactDir = Join-Path $env:GITHUB_WORKSPACE 'artifact'
+          New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
+          Push-Location $out
+          try {
+            if ($env:HAS_PACKER_PRIVATE -eq 'true') {
+              & $env:ISCC "/dMyAppVersion=$($env:RELEASE_VERSION)" "/dMyAppVersionZero=$($env:RELEASE_VERSION)" "/dMyAppVersionFull=$($env:RELEASE_VERSION)" "/dReleasePath=$out" "/dMyBuildTarget=win64" "/O$artifactDir" (Join-Path $env:TBUILD "$($env:REPO_NAME)\Telegram\build\setup.iss")
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              & $env:SEVEN_ZIP a -tzip (Join-Path $artifactDir "64Gram_$($env:RELEASE_VERSION)_x64.zip") 64Gram.exe Updater.exe "modules\x64\d3d\d3dcompiler_47.dll" "modules\x64\TelegramWidgetHelper.exe" -mx=7 -mm=Deflate64
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              & .\Packer_zstd.exe -path 64Gram.exe -path Updater.exe -path "modules\x64\d3d\d3dcompiler_47.dll" -path "modules\x64\TelegramWidgetHelper.exe" -version $env:PACK_VERSION
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              Move-Item -LiteralPath "tupdate$($env:PACK_VERSION)" -Destination $artifactDir -Force
+              python -m git_archive_all -C (Join-Path $env:TBUILD $env:REPO_NAME) (Join-Path $artifactDir "64Gram-$($env:RELEASE_VERSION)-full.tar.gz")
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } else {
+              & $env:SEVEN_ZIP a -tzip (Join-Path $artifactDir "64Gram_$($env:RELEASE_VERSION)_x64_portable.zip") 64Gram.exe "modules\x64\d3d\d3dcompiler_47.dll" "modules\x64\TelegramWidgetHelper.exe" -mx=7
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } finally {
+            Pop-Location
+          }
 
       - uses: actions/upload-artifact@v7
         name: Upload release artifacts.

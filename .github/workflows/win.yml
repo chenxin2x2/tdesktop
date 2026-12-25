@@ -2,6 +2,17 @@ name: Windows.
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Runner label'
+        required: false
+        default: 'windows-latest'
+        type: choice
+        options:
+          - windows-latest
+          - blacksmith-8vcpu-windows-2025
+          - blacksmith-16vcpu-windows-2025
+          - blacksmith-32vcpu-windows-2025
   push:
     # Pushes to the canary or private-ci branches run their own workflows.
     branches-ignore:
@@ -54,7 +65,7 @@ jobs:
 
   windows:
     name: Windows
-    runs-on: ${{ github.server_url == 'https://github.com' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/nightly') && 'depot-windows-latest-16' || 'windows-latest' }}
+    runs-on: ${{ inputs.runner || (github.server_url == 'https://github.com' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/nightly') && 'depot-windows-latest-16' || 'windows-latest') }}
 
     env:
       ARTIFACT_NAME: "Telegram x64"
@@ -71,6 +82,10 @@ jobs:
         shell: pwsh
         run: |
           $before = (Get-PSDrive C).Free / 1GB
+          if ($before -ge 80) {
+            Write-Host ('{0:N1} GB free; skipping cleanup.' -f $before)
+            exit 0
+          }
           Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
           wsl --shutdown 2> $null
           Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
